@@ -16,13 +16,4 @@ router.get("/manageruser",authmiddleware,manageruser)
 router.get("/adminuser",authmiddleware,adminuser)
 router.post("/logout",authmiddleware,logout)
 router.put("/updateProfile",authmiddleware,updateProfile)
-
-
-
-
-
-
-
-
-
 module.exports=router

@@ -1,9 +1,6 @@
 
 const mongoose=require('mongoose')
 
-
-
-
 const StockTranscationSchema= new mongoose.Schema({
    product:{
     type:mongoose.Schema.Types.ObjectId,
@@ -31,10 +28,8 @@ const StockTranscationSchema= new mongoose.Schema({
 },
 { timestamps: true }
 
-
-
 )
 
-const StockTranscation=mongoose.model("StockTranscation",StockTranscationSchema)
+const StockTransaction=mongoose.model("StockTransaction",StockTranscationSchema)
 
-module.exports=StockTranscation
+module.exports=StockTransaction

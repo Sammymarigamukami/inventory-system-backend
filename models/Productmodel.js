@@ -7,7 +7,7 @@ const ProductSchema= new mongoose.Schema({
         type:String,
         required:true
     },
-    Desciption:{
+    description:{
         type:String,
         required:true,
 
