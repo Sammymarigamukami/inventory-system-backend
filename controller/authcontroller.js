@@ -10,6 +10,10 @@ module.exports.signup = async (req, res) => {
   try {
     const { name, email, password, ProfilePic, role } = req.body;
 
+    if (!name || !email || !password || !role) {
+      return res.status(400).json({ error: "Please provide all required fields" });
+    }
+
   
     const duplicatedUser = await User.findOne({ email });
     if (duplicatedUser) {

@@ -64,9 +64,6 @@ app.use('/api/sales', salesrouter);
 app.use('/api/supplier', supplierrouter);
 app.use("/api/stocktransaction", stocktransactionrouter);
 
-
-
-
 server.listen(PORT, () => {
   MongoDBconfig();
   console.log(`The server is running at port ${PORT}`);

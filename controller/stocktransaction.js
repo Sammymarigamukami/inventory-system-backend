@@ -4,6 +4,7 @@ const StockTransaction = require('../models/StockTranscationmodel');
 module.exports.createStockTransaction = async (req, res) => {
   try {
     const { product, type, quantity, supplier } = req.body;
+    console.log("Received stock transaction data:", { product, type, quantity, supplier });
 
     if (!product || !type || !quantity) {
       return res.status(400).json({ success: false, message: "Product, type, and quantity are required." });
@@ -15,7 +16,7 @@ module.exports.createStockTransaction = async (req, res) => {
       quantity,
       supplier,
     });
-
+    console.log("Created new stock transaction instance:", newTransaction);
     await newTransaction.save();
 
     res.status(201).json( {message: "Stock transaction created successfully"});
@@ -30,6 +31,7 @@ module.exports.getAllStockTransactions = async (req, res) => {
     const transactions = await StockTransaction.find()
     .sort({ transactionDate: -1 });
 
+    console.log("Fetched stock transactions:", transactions);
     res.status(200).json({message: "Stock transaction created successfully",transactions});
   } catch (error) {
     res.status(500).json({ success: false, message: "Error fetching stock transactions", error });
