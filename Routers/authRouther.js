@@ -11,7 +11,7 @@ const {authmiddleware,adminmiddleware,managermiddleware}=require('../middleware/
 router.post("/signup",signup)
 router.post("/login",login)
 router.delete("/removeuser/:UserId",removeuser)
-router.get("/staffuser",authmiddleware,staffuser)
+router.get("/staffuser",authmiddleware, staffuser)
 router.get("/manageruser",authmiddleware,manageruser)
 router.get("/adminuser",authmiddleware,adminuser)
 router.post("/logout",authmiddleware,logout)
