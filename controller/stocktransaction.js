@@ -1,9 +1,18 @@
 const StockTransaction = require('../models/StockTranscationmodel');
+const { logActivity } = require('../libs/logger.js');
 
 
 module.exports.createStockTransaction = async (req, res) => {
   try {
     const { product, type, quantity, supplier } = req.body;
+    console.log("Request body received:", req.body);
+    const userId = req.user?._id;
+    const ipAddress = req.ip;
+    const role = req.user?.role;
+
+    if (role !== "admin" && role !== "manager") {
+      return res.status(403).json({ message: "Only admins and managers can create stock transactions." });
+    }
     console.log("Received stock transaction data:", { product, type, quantity, supplier });
 
     if (!product || !type || !quantity) {
@@ -19,7 +28,16 @@ module.exports.createStockTransaction = async (req, res) => {
     console.log("Created new stock transaction instance:", newTransaction);
     await newTransaction.save();
 
-    res.status(201).json( {message: "Stock transaction created successfully"});
+    await logActivity({
+      action: "Create Stock Transaction",
+      description: `Stock transaction created for product ${newTransaction.product}`,
+      entity: "stocktransaction",
+      entityId: newTransaction._id,
+      userId,
+      ipAddress,
+    });
+
+    res.status(201).json({ message: "Stock transaction created successfully" });
   } catch (error) {
     res.status(500).json({ success: false, message: "Error creating stock transaction", error });
   }

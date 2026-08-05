@@ -1,15 +1,28 @@
 const Supplier = require("../models/Suppliermodel");
+const logActivity = require('../libs/logger.js');
 
+// Helper for standardized error payloads
+const handleError = (res, statusCode, message, error = null) => {
+  const payload = { success: false, message };
+  if (error) payload.error = error.message || error;
+  return res.status(statusCode).json(payload);
+};
 
+/**
+ * Create a new supplier
+ */
 module.exports.createSupplier = async (req, res) => {
   try {
     const { name, contactInfo, productsSupplied } = req.body;
+    const userId = req.user?._id;
+    const ipAddress = req.ip;
 
     if (!name || !contactInfo || !productsSupplied) {
-      return res.status(400).json({ success: false, message: "All fields are required." });
+      return handleError(res, 400, "Name, contactInfo, and productsSupplied are required fields.");
+    }
 
-  
-
+    if (!Array.isArray(productsSupplied)) {
+      return handleError(res, 400, "productsSupplied must be an array of Product IDs.");
     }
 
     const newSupplier = new Supplier({
@@ -19,25 +32,50 @@ module.exports.createSupplier = async (req, res) => {
     });
 
     await newSupplier.save();
+    await newSupplier.populate("productsSupplied");
 
-    res.status(201).json({ success: true, message: "Supplier created successfully", newSupplier });
+    // Non-blocking activity log
+    logActivity({
+      action: "Create Supplier",
+      description: `Created new supplier: ${newSupplier.name}`,
+      entity: "supplier",
+      entityId: newSupplier._id,
+      userId,
+      ipAddress,
+    }).catch((err) => console.error("Activity logging failed (createSupplier):", err));
+
+    return res.status(201).json({
+      success: true,
+      message: "Supplier created successfully",
+      supplier: newSupplier,
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Error creating supplier", error });
+    return handleError(res, 500, "Error creating supplier", error);
   }
 };
 
-
+/**
+ * Retrieve all suppliers with populated product details
+ */
 module.exports.getAllSuppliers = async (req, res) => {
   try {
-    const Suppliers = await Supplier.find().populate("productsSupplied");
+    const suppliers = await Supplier.find()
+      .populate("productsSupplied")
+      .lean();
 
-    res.status(200).json(Suppliers);
+    return res.status(200).json({
+      success: true,
+      count: suppliers.length,
+      suppliers,
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Error fetching suppliers", error });
+    return handleError(res, 500, "Error fetching suppliers", error);
   }
 };
 
-
+/**
+ * Retrieve a single supplier by ObjectId
+ */
 module.exports.getSupplierById = async (req, res) => {
   try {
     const { supplierId } = req.params;
@@ -45,91 +83,124 @@ module.exports.getSupplierById = async (req, res) => {
     const supplier = await Supplier.findById(supplierId).populate("productsSupplied");
 
     if (!supplier) {
-      return res.status(404).json({ success: false, message: "Supplier not found" });
+      return handleError(res, 404, "Supplier not found");
     }
 
-    res.status(200).json({ success: true, supplier });
+    return res.status(200).json({ success: true, supplier });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Error fetching supplier", error });
+    return handleError(res, 500, "Error fetching supplier", error);
   }
 };
 
-
-
-
-
+/**
+ * Update an existing supplier record safely
+ */
 module.exports.editSupplier = async (req, res) => {
-  const { supplierId } = req.params;
-  const { name, contactInfo, productsSupplied } = req.body;
-
   try {
-    const supplier = await Supplier.findById(supplierId);
-    if (!supplier) {
-      return res.status(404).json({ message: "Supplier not found" });
+    const { supplierId } = req.params;
+    const { name, contactInfo, productsSupplied } = req.body;
+    const userId = req.user?._id;
+    const ipAddress = req.ip;
+
+    const updateFields = {};
+
+    if (name !== undefined) updateFields.name = name;
+    if (Array.isArray(productsSupplied)) updateFields.productsSupplied = productsSupplied;
+
+    if (contactInfo && typeof contactInfo === "object") {
+      if (contactInfo.phone !== undefined) updateFields["contactInfo.phone"] = contactInfo.phone;
+      if (contactInfo.email !== undefined) updateFields["contactInfo.email"] = contactInfo.email;
+      if (contactInfo.address !== undefined) updateFields["contactInfo.address"] = contactInfo.address;
     }
 
-   
-    supplier.name = name || supplier.name;
-    supplier.contactInfo = {
-      phone: contactInfo?.phone || supplier.contactInfo.phone,
-      email: contactInfo?.email || supplier.contactInfo.email,
-      address: contactInfo?.address || supplier.contactInfo.address,
-    };
+    const updatedSupplier = await Supplier.findByIdAndUpdate(
+      supplierId,
+      { $set: updateFields },
+      { new: true, runValidators: true }
+    ).populate("productsSupplied");
 
-    
-    supplier.productsSupplied = Array.isArray(productsSupplied)
-      ? productsSupplied
-      : supplier.productsSupplied;
+    if (!updatedSupplier) {
+      return handleError(res, 404, "Supplier not found");
+    }
 
-    const updatedSupplier = await supplier.save();
+    // Non-blocking activity log
+    logActivity({
+      action: "Edit Supplier",
+      description: `Updated supplier details for: ${updatedSupplier.name}`,
+      entity: "supplier",
+      entityId: updatedSupplier._id,
+      userId,
+      ipAddress,
+    }).catch((err) => console.error("Activity logging failed (editSupplier):", err));
 
-    res.status(200).json({
+    return res.status(200).json({
+      success: true,
       message: "Supplier updated successfully",
       supplier: updatedSupplier,
     });
   } catch (error) {
-    res.status(500).json({ message: "Error updating supplier", error });
+    return handleError(res, 500, "Error updating supplier", error);
   }
 };
 
-
-
+/**
+ * Remove a supplier record
+ */
 module.exports.deleteSupplier = async (req, res) => {
   try {
     const { supplierId } = req.params;
+    const userId = req.user?._id;
+    const ipAddress = req.ip;
 
     const supplier = await Supplier.findByIdAndDelete(supplierId);
 
     if (!supplier) {
-      return res.status(404).json({ success: false, message: "Supplier not found" });
+      return handleError(res, 404, "Supplier not found");
     }
 
-    res.status(200).json({ success: true, message: "Supplier deleted successfully" });
+    // Non-blocking activity log
+    logActivity({
+      action: "Delete Supplier",
+      description: `Deleted supplier: ${supplier.name} (ID: ${supplierId})`,
+      entity: "supplier",
+      entityId: supplier._id,
+      userId,
+      ipAddress,
+    }).catch((err) => console.error("Activity logging failed (deleteSupplier):", err));
+
+    return res.status(200).json({
+      success: true,
+      message: "Supplier deleted successfully",
+      deletedId: supplierId,
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Error deleting supplier", error });
+    return handleError(res, 500, "Error deleting supplier", error);
   }
 };
 
-
+/**
+ * Case-insensitive search by supplier name (Regex injection protected)
+ */
 module.exports.searchSupplier = async (req, res) => {
   try {
     const { query } = req.query;
-    console.log("Received query:", query); 
 
-    if (!query || query.trim() === "") {
-      return res.status(400).json({ success: false, message: "Query parameter is required" });
+    if (!query || !query.trim()) {
+      return handleError(res, 400, "Search query parameter is required.");
     }
 
-  
-    const suppliers = await Supplier.find({
-      name: { $regex: new RegExp(query, "i") }, 
-    });
+    const sanitizedQuery = query.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-    return res.json({ success: true, suppliers });
+    const suppliers = await Supplier.find({
+      name: { $regex: sanitizedQuery, $options: "i" },
+    }).populate("productsSupplied");
+
+    return res.status(200).json({
+      success: true,
+      count: suppliers.length,
+      suppliers,
+    });
   } catch (error) {
-    console.error("Search Error:", error);
-    return res.status(500).json({ success: false, message: "Error fetching supplier", error: error.message });
+    return handleError(res, 500, "Error executing supplier search", error);
   }
 };
-
-

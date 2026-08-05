@@ -108,7 +108,12 @@ module.exports.EditProduct = async (req, res) => {
   try {
     const { productId, updatedData } = req.body;
     const userId = req.user?._id;
+    const role = req.user?.role;
     const ipAddress = req.ip;
+
+    if (role !== "admin" && role !== "manager") {
+      return res.status(403).json({ message: "Only admins and managers can edit products." });
+    }
 
     if (!updatedData || typeof updatedData !== "object") {
       return res.status(400).json({ message: "Invalid update data provided." });
