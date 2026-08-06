@@ -63,6 +63,8 @@ module.exports.getAllSuppliers = async (req, res) => {
       .populate("productsSupplied")
       .lean();
 
+      console.log("Retrieved suppliers:", suppliers); // Debugging log
+
     return res.status(200).json({
       success: true,
       count: suppliers.length,

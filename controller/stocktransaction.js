@@ -1,48 +1,77 @@
 const StockTransaction = require('../models/StockTranscationmodel');
 const { logActivity } = require('../libs/logger.js');
 
-
 module.exports.createStockTransaction = async (req, res) => {
   try {
     const { product, type, quantity, supplier } = req.body;
-    console.log("Request body received:", req.body);
     const userId = req.user?._id;
     const ipAddress = req.ip;
     const role = req.user?.role;
 
+    // 1. Role Authorization Check
     if (role !== "admin" && role !== "manager") {
-      return res.status(403).json({ message: "Only admins and managers can create stock transactions." });
+      return res.status(403).json({ 
+        success: false, 
+        message: "Only admins and managers can create stock transactions." 
+      });
     }
-    console.log("Received stock transaction data:", { product, type, quantity, supplier });
 
+    // 2. Validation
     if (!product || !type || !quantity) {
-      return res.status(400).json({ success: false, message: "Product, type, and quantity are required." });
+      return res.status(400).json({ 
+        success: false, 
+        message: "Product, type, and quantity are required." 
+      });
     }
 
+    // 3. Prevent Mongoose ObjectId Casting Errors on empty string supplier
+    const cleanSupplier = supplier && supplier.trim() !== "" ? supplier : null;
+
+    // 4. Create & Save Document
     const newTransaction = new StockTransaction({
       product,
       type,
-      quantity,
-      supplier,
+      quantity: Number(quantity),
+      supplier: cleanSupplier,
     });
-    console.log("Created new stock transaction instance:", newTransaction);
+
     await newTransaction.save();
 
-    await logActivity({
-      action: "Create Stock Transaction",
-      description: `Stock transaction created for product ${newTransaction.product}`,
-      entity: "stocktransaction",
-      entityId: newTransaction._id,
-      userId,
-      ipAddress,
+    // 5. Populate References for immediate frontend UI updates
+    const populatedTransaction = await StockTransaction.findById(newTransaction._id)
+      .populate("product", "name")
+      .populate("supplier", "name");
+
+    // 6. Log Activity (Non-blocking catch safeguard)
+    try {
+      await logActivity({
+        action: "Create Stock Transaction",
+        description: `Stock transaction created for product ${newTransaction.product}`,
+        entity: "stocktransaction",
+        entityId: newTransaction._id,
+        userId,
+        ipAddress,
+      });
+    } catch (logErr) {
+      console.error("Activity logging failed:", logErr);
+    }
+
+    // 7. Success Response
+    res.status(201).json({ 
+      success: true, 
+      message: "Stock transaction created successfully", 
+      transaction: populatedTransaction 
     });
 
-    res.status(201).json({ message: "Stock transaction created successfully" });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Error creating stock transaction", error });
+    console.error("Error creating stock transaction:", error);
+    res.status(500).json({ 
+      success: false, 
+      message: error.message || "Error creating stock transaction", 
+      error 
+    });
   }
 };
-
 
 module.exports.getAllStockTransactions = async (req, res) => {
   try {

@@ -1,6 +1,7 @@
 const ActivityLog = require("../models/ActivityLogmodel");
 
 const logActivity = async ({ action, description, entity, entityId, userId, ipAddress }) => {
+  console.log("Logging activity:", { action, description, entity, entityId, userId, ipAddress });
   try {
     const newActivity = new ActivityLog({
       action,
