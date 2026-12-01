@@ -7,6 +7,7 @@ module.exports.createSale = async (req, res) => {
   session.startTransaction();
 
   try {
+    console.log("Request body for creating sale:", req.body); // Debugging line to check the request body
     const { customerName, products, paymentMethod, paymentStatus, status } = req.body;
 
     if (!customerName || !products || !products.product || !products.quantity || !products.price || !paymentMethod) {
@@ -15,6 +16,7 @@ module.exports.createSale = async (req, res) => {
     }
 
     const totalAmount = products.quantity * products.price;
+    console.log("Calculated total amount:", totalAmount); // Debugging line to check the calculated total amount
 
     // Fetch product within session
     const productRecord = await ProductModel.findById(products.product).session(session);
@@ -39,6 +41,7 @@ module.exports.createSale = async (req, res) => {
     // Deduct stock
     productRecord.quantity -= products.quantity;
     await productRecord.save({ session });
+    console.log(`Deducted ${products.quantity} from product ${productRecord.name}. New quantity: ${productRecord.quantity}`); // Debugging line to check the new quantity
 
     // Save sale
     const newSale = new Sale({
@@ -55,6 +58,7 @@ module.exports.createSale = async (req, res) => {
     // Commit changes atomically
     await session.commitTransaction();
     session.endSession();
+    console.log("done adding sales")
 
     res.status(201).json({ success: true, message: "Sale created successfully", sale: newSale });
   } catch (error) {

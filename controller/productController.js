@@ -8,6 +8,7 @@ module.exports.Addproduct = async (req, res) => {
   const ipAddress = req.ip;
 
   try {
+    console.log("Request body:", req.body); // Debugging line to check the request body
     const { name, Description, description, Category, Price, quantity, image, supplier } = req.body;
     
     // Support both 'Description' and 'description' keys from frontend
