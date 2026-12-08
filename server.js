@@ -15,6 +15,7 @@ const inventoryrouter = require('./Routers/inventoryRouter');
 const salesrouter = require('./Routers/salesRouter');
 const supplierrouter = require('./Routers/supplierrouter');
 const stocktransactionrouter = require('./Routers/stocktransactionrouter');
+const mpesaRouter = require('./Routers/payment');
 
 const PORT = process.env.PORT;
 
@@ -57,6 +58,7 @@ app.use('/api/auth', authrouter);
 app.use('/api/product', productrouter);
 app.use('/api/order', orderrouter);
 app.use('/api/category', categoryrouter);
+app.use('/api/mpesa', mpesaRouter);
 app.use('/api/notification', notificationrouter);
 app.use('/api/activitylogs', activityrouter(app)); 
 app.use('/api/inventory', inventoryrouter);

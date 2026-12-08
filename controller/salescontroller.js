@@ -1,81 +1,183 @@
 const Sale = require("../models/Salesmodel");
-const ProductModel = require('../models/Productmodel');
+const ProductModel = require("../models/Productmodel");
+const Inventory = require("../models/Inventorymodel");
+const StockTransaction = require("../models/StockTranscationmodel");
 const mongoose = require("mongoose");
+
+function resolveInitialSaleStatuses(paymentMethod, requestedPaymentStatus, requestedStatus) {
+  if (requestedStatus === "cancelled") {
+    return {
+      paymentStatus: requestedPaymentStatus || "pending",
+      status: "cancelled",
+    };
+  }
+
+  if (paymentMethod === "mpesa") {
+    return {
+      paymentStatus: requestedPaymentStatus === "paid" ? "paid" : "pending",
+      status: requestedPaymentStatus === "paid" ? "completed" : "pending",
+    };
+  }
+
+  const normalizedPaymentStatus =
+    requestedPaymentStatus === "pending" ? "pending" : "paid";
+  const normalizedStatus =
+    requestedStatus || (normalizedPaymentStatus === "paid" ? "completed" : "pending");
+
+  return {
+    paymentStatus: normalizedPaymentStatus,
+    status: normalizedStatus,
+  };
+}
+
+async function syncInventoryQuantity(productId, deltaToDeduct, session) {
+  // deltaToDeduct > 0 reduces stock; deltaToDeduct < 0 restores stock
+  if (!deltaToDeduct) return;
+
+  const productRecord = await ProductModel.findById(productId).session(session);
+  if (!productRecord) {
+    throw new Error("Product not found");
+  }
+
+  if (deltaToDeduct > 0 && productRecord.quantity < deltaToDeduct) {
+    const err = new Error("Insufficient product quantity");
+    err.statusCode = 400;
+    err.available = productRecord.quantity;
+    err.requested = deltaToDeduct;
+    throw err;
+  }
+
+  const nextQty = Math.max(0, Number(productRecord.quantity) - Number(deltaToDeduct));
+  productRecord.quantity = nextQty;
+  await productRecord.save({ session });
+
+  // Keep Inventory collection in sync if present
+  const inv = await Inventory.findOne({ product: productId }).session(session);
+  if (inv) {
+    inv.quantity = nextQty;
+    inv.lastUpdated = new Date();
+    await inv.save({ session });
+  }
+}
 
 module.exports.createSale = async (req, res) => {
   const session = await mongoose.startSession();
   session.startTransaction();
 
   try {
-    console.log("Request body for creating sale:", req.body); // Debugging line to check the request body
     const { customerName, products, paymentMethod, paymentStatus, status } = req.body;
 
-    if (!customerName || !products || !products.product || !products.quantity || !products.price || !paymentMethod) {
-      await session.endSession();
-      return res.status(400).json({ success: false, message: "All required fields must be provided." });
-    }
-
-    const totalAmount = products.quantity * products.price;
-    console.log("Calculated total amount:", totalAmount); // Debugging line to check the calculated total amount
-
-    // Fetch product within session
-    const productRecord = await ProductModel.findById(products.product).session(session);
-    if (!productRecord) {
+    if (
+      !customerName ||
+      !products ||
+      !products.product ||
+      !products.quantity ||
+      !products.price ||
+      !paymentMethod
+    ) {
       await session.abortTransaction();
       session.endSession();
-      return res.status(404).json({ success: false, message: "Product not found" });
-    }
-
-    // Check stock against products.quantity
-    if (productRecord.quantity < products.quantity) {
-      await session.abortTransaction();
-      session.endSession();
-      return res.status(400).json({ 
+      return res.status(400).json({
         success: false,
-        message: "Insufficient product quantity",
-        available: productRecord.quantity,
-        requested: products.quantity // Fixed: was quantity
+        message: "All required fields must be provided.",
       });
     }
 
-    // Deduct stock
-    productRecord.quantity -= products.quantity;
-    await productRecord.save({ session });
-    console.log(`Deducted ${products.quantity} from product ${productRecord.name}. New quantity: ${productRecord.quantity}`); // Debugging line to check the new quantity
+    const qty = Number(products.quantity);
+    const unitPrice = Number(products.price);
 
-    // Save sale
+    if (qty <= 0 || unitPrice < 0) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(400).json({
+        success: false,
+        message: "Quantity must be greater than 0 and price cannot be negative.",
+      });
+    }
+
+    const totalAmount = qty * unitPrice;
+
+    try {
+      await syncInventoryQuantity(products.product, qty, session);
+    } catch (stockErr) {
+      await session.abortTransaction();
+      session.endSession();
+      if (stockErr.statusCode === 400) {
+        return res.status(400).json({
+          success: false,
+          message: stockErr.message,
+          available: stockErr.available,
+          requested: stockErr.requested,
+        });
+      }
+      return res.status(404).json({
+        success: false,
+        message: stockErr.message || "Product not found",
+      });
+    }
+
+    const derived = resolveInitialSaleStatuses(paymentMethod, paymentStatus, status);
+
     const newSale = new Sale({
-      customerName,
-      products,
+      customerName: String(customerName).trim(),
+      products: {
+        product: products.product,
+        quantity: qty,
+        price: unitPrice,
+      },
       totalAmount,
       paymentMethod,
-      paymentStatus,
-      status,
+      paymentStatus: derived.paymentStatus,
+      status: derived.status,
     });
 
     await newSale.save({ session });
 
-    // Commit changes atomically
+    await StockTransaction.create(
+      [
+        {
+          product: products.product,
+          type: "Stock-out",
+          quantity: qty,
+          transactionDate: new Date(),
+        },
+      ],
+      { session }
+    );
+
     await session.commitTransaction();
     session.endSession();
-    console.log("done adding sales")
 
-    res.status(201).json({ success: true, message: "Sale created successfully", sale: newSale });
+    const populatedSale = await Sale.findById(newSale._id).populate("products.product");
+
+    return res.status(201).json({
+      success: true,
+      message: "Sale created successfully",
+      sale: populatedSale || newSale,
+    });
   } catch (error) {
     await session.abortTransaction();
     session.endSession();
-    res.status(500).json({ success: false, message: "Error creating sale", error: error.message });
+    return res.status(500).json({
+      success: false,
+      message: "Error creating sale",
+      error: error.message,
+    });
   }
 };
 
 module.exports.getAllSales = async (req, res) => {
   try {
-    const sales = await Sale.find().populate("products.product").sort({ createdAt: -1 });
-    console.log("Fetched sales:", sales);
-    res.status(200).json({ success: true, sales });
-
+    const sales = await Sale.find()
+      .populate("products.product")
+      .sort({ createdAt: -1 });
+    return res.status(200).json({ success: true, sales });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Error fetching sales", error: error.message });
+    return res.status(500).json({
+      success: false,
+      message: "Error fetching sales",
+      error: error.message,
+    });
   }
 };
 
@@ -88,9 +190,13 @@ module.exports.getSaleById = async (req, res) => {
       return res.status(404).json({ success: false, message: "Sale not found" });
     }
 
-    res.status(200).json({ success: true, sale });
+    return res.status(200).json({ success: true, sale });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Error fetching sale", error: error.message });
+    return res.status(500).json({
+      success: false,
+      message: "Error fetching sale",
+      error: error.message,
+    });
   }
 };
 
@@ -112,7 +218,7 @@ module.exports.updateSale = async (req, res) => {
       await session.endSession();
       return res.status(400).json({
         success: false,
-        message: "Product, quantity, and price are required."
+        message: "Product, quantity, and price are required.",
       });
     }
 
@@ -123,62 +229,86 @@ module.exports.updateSale = async (req, res) => {
       return res.status(404).json({ success: false, message: "Sale not found." });
     }
 
-    // Handle inventory recalculation on update
     const oldProductId = existingSale.products.product.toString();
     const newProductId = updatedData.products.product.toString();
-    const oldQty = existingSale.products.quantity;
-    const newQty = updatedData.products.quantity;
+    const oldQty = Number(existingSale.products.quantity);
+    const newQty = Number(updatedData.products.quantity);
+    const newPrice = Number(updatedData.products.price);
 
     if (oldProductId === newProductId) {
-      // Adjustment difference for the same product
       const qtyDifference = newQty - oldQty;
       if (qtyDifference !== 0) {
-        const productRecord = await ProductModel.findById(newProductId).session(session);
-        if (!productRecord || productRecord.quantity < qtyDifference) {
+        try {
+          await syncInventoryQuantity(newProductId, qtyDifference, session);
+        } catch (stockErr) {
           await session.abortTransaction();
           session.endSession();
-          return res.status(400).json({ success: false, message: "Insufficient stock for update." });
+          return res.status(stockErr.statusCode || 400).json({
+            success: false,
+            message: stockErr.message || "Insufficient stock for update.",
+          });
         }
-        productRecord.quantity -= qtyDifference;
-        await productRecord.save({ session });
       }
     } else {
-      // Revert old product stock, deduct new product stock
-      await ProductModel.findByIdAndUpdate(oldProductId, { $inc: { quantity: oldQty } }, { session });
-      
-      const newProductRecord = await ProductModel.findById(newProductId).session(session);
-      if (!newProductRecord || newProductRecord.quantity < newQty) {
+      // Restore old product stock, deduct new product stock
+      await syncInventoryQuantity(oldProductId, -oldQty, session);
+      try {
+        await syncInventoryQuantity(newProductId, newQty, session);
+      } catch (stockErr) {
         await session.abortTransaction();
         session.endSession();
-        return res.status(400).json({ success: false, message: "Insufficient stock for new product." });
+        return res.status(stockErr.statusCode || 400).json({
+          success: false,
+          message: stockErr.message || "Insufficient stock for new product.",
+        });
       }
-      newProductRecord.quantity -= newQty;
-      await newProductRecord.save({ session });
     }
 
-    const updatedTotalAmount = updatedData.products.quantity * updatedData.products.price;
+    const updatedTotalAmount = newQty * newPrice;
+    const nextPaymentMethod = updatedData.paymentMethod || existingSale.paymentMethod;
+    const nextPaymentStatus =
+      updatedData.paymentStatus ||
+      (nextPaymentMethod !== "mpesa" && existingSale.paymentStatus !== "paid"
+        ? "paid"
+        : existingSale.paymentStatus);
+    const nextStatus =
+      updatedData.status ||
+      (nextPaymentStatus === "paid" && existingSale.status !== "cancelled"
+        ? "completed"
+        : existingSale.status);
 
     const sale = await Sale.findByIdAndUpdate(
       saleId,
-      { ...updatedData, totalAmount: updatedTotalAmount },
+      {
+        ...updatedData,
+        products: {
+          product: newProductId,
+          quantity: newQty,
+          price: newPrice,
+        },
+        totalAmount: updatedTotalAmount,
+        paymentMethod: nextPaymentMethod,
+        paymentStatus: nextPaymentStatus,
+        status: nextStatus,
+      },
       { new: true, session }
     ).populate("products.product");
 
     await session.commitTransaction();
     session.endSession();
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Sale updated successfully",
-      sale
+      sale,
     });
   } catch (error) {
     await session.abortTransaction();
     session.endSession();
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Error updating sale",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -188,20 +318,27 @@ module.exports.SearchSales = async (req, res) => {
     const { query } = req.query;
 
     if (!query || query.trim() === "") {
-      const allSales = await Sale.find().populate("products.product").sort({ createdAt: -1 });
+      const allSales = await Sale.find()
+        .populate("products.product")
+        .sort({ createdAt: -1 });
       return res.status(200).json({ success: true, sales: allSales });
     }
 
     const searchdata = await Sale.find({
       $or: [
         { customerName: { $regex: query, $options: "i" } },
-        { paymentMethod: { $regex: query, $options: "i" } }
-      ]
-    }).populate("products.product").sort({ createdAt: -1 });
+        { paymentMethod: { $regex: query, $options: "i" } },
+      ],
+    })
+      .populate("products.product")
+      .sort({ createdAt: -1 });
 
-    res.status(200).json({ success: true, sales: searchdata });
-
+    return res.status(200).json({ success: true, sales: searchdata });
   } catch (error) {
-    res.status(500).json({ success: false, message: "Error in searching sales", error: error.message });
+    return res.status(500).json({
+      success: false,
+      message: "Error in searching sales",
+      error: error.message,
+    });
   }
 };
