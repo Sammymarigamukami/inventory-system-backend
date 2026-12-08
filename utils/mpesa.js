@@ -82,6 +82,8 @@ async function initiateStkPush({ phoneNumber, amount, accountReference, transact
     TransactionDesc: String(transactionDesc || "Inventory Payment").slice(0, 13),
   };
 
+  console.log("stkpush", payload)
+
   const { data } = await axios.post(
     `${BASE_URL}/mpesa/stkpush/v1/processrequest`,
     payload,
@@ -93,6 +95,12 @@ async function initiateStkPush({ phoneNumber, amount, accountReference, transact
     }
   );
 
+  if (data.ResponseCode !== "0") {
+    const error = new Error(`STK Push failed: ${data.ResponseDescription || data.errorMessage || "Unknown error"}`);
+    throw error;
+  }
+  console.log("data", data)
+
   return data;
 }
 
@@ -103,6 +111,7 @@ async function queryStkPushStatus(checkoutRequestId) {
   const timestamp = getEatTimestamp();
   const password = buildPassword(shortCode, passKey, timestamp);
 
+  console.log("token", token, "shortCode", shortCode, "passKey", passKey, "timestamp", timestamp, "password", password, "checkoutRequestId", checkoutRequestId)
   const { data } = await axios.post(
     `${BASE_URL}/mpesa/stkpushquery/v1/query`,
     {
