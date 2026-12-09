@@ -38,6 +38,15 @@ const PaymentSchema = new mongoose.Schema(
       default: "pending",
       index: true,
     },
+    merchantRequestId: {
+      type: String,
+      trim: true,
+    },
+    checkoutRequestId: {
+      type: String,
+      trim: true,
+      index: true,
+    },
     transactionReference: {
       type: String,
       trim: true,

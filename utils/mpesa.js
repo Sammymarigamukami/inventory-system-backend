@@ -77,7 +77,7 @@ async function initiateStkPush({ phoneNumber, amount, accountReference, transact
     PartyA: partyA,
     PartyB: shortCode,
     PhoneNumber: partyA,
-    CallBackURL: callbackUrl || process.env.MPESA_CALLBACK_URL,
+    CallBackURL: process.env.MPESA_CALLBACK_URL,
     AccountReference: String(accountReference).slice(0, 12),
     TransactionDesc: String(transactionDesc || "Inventory Payment").slice(0, 13),
   };

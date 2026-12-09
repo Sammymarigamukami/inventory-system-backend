@@ -1,32 +1,33 @@
 const Payment = require("../models/Payment");
 const Sale = require("../models/Salesmodel");
-const Order = require("../models/Ordermodel");
-const { initiateStkPush } = require("../utils/mpesa");
+const { initiateStkPush, queryStkPushStatus } = require("../utils/mpesa");
 const { settleStkPayment } = require("../utils/paymentSettlement");
 
 // POST /api/mpesa/stkpush
 exports.stkPushController = async (req, res) => {
   try {
-    const { phoneNumber, amount, saleId, orderId, accountReference, transactionDesc } = req.body;
+    const { phoneNumber, amount, saleId, accountReference, transactionDesc } = req.body;
+    console.log("stkPushController", {
+      phoneNumber,
+      amount,
+      saleId,
+      accountReference,
+      transactionDesc,
+    });
 
     if (!phoneNumber) {
       return res.status(400).json({ message: "phoneNumber is required" });
     }
-    if (!saleId && !orderId) {
-      return res.status(400).json({ message: "Either saleId or orderId is required" });
+    if (!saleId) {
+      return res.status(400).json({ message: "saleId is required" });
     }
 
-    let resolvedAmount = Number(amount);
-    if (saleId) {
-      const sale = await Sale.findById(saleId);
-      if (!sale) return res.status(404).json({ message: "Sale not found" });
-      if (!resolvedAmount) resolvedAmount = Number(sale.totalAmount);
-    } else if (orderId) {
-      const order = await Order.findById(orderId);
-      if (!order) return res.status(404).json({ message: "Order not found" });
-      if (!resolvedAmount) resolvedAmount = Number(order.totalAmount);
+    const sale = await Sale.findById(saleId);
+    if (!sale) {
+      return res.status(404).json({ message: "Sale not found" });
     }
 
+    const resolvedAmount = Number(amount) || Number(sale.totalAmount);
     if (!resolvedAmount || resolvedAmount <= 0) {
       return res.status(400).json({ message: "Valid payment amount is required" });
     }
@@ -34,13 +35,12 @@ exports.stkPushController = async (req, res) => {
     const darajaRes = await initiateStkPush({
       phoneNumber,
       amount: resolvedAmount,
-      accountReference: accountReference || (saleId ? `SALE-${String(saleId).slice(-6)}` : `ORD-${String(orderId).slice(-6)}`),
-      transactionDesc: transactionDesc || "Inventory Payment",
+      accountReference: accountReference || `SALE-${String(saleId).slice(-6)}`,
+      transactionDesc: transactionDesc || "Inventory Sale Payment",
     });
 
     const payment = await Payment.create({
-      sale: saleId || undefined,
-      order: orderId || undefined,
+      sale: sale._id,
       recordedBy: req.user?._id || req.user?.id,
       amount: resolvedAmount,
       currency: "KES",
@@ -54,6 +54,7 @@ exports.stkPushController = async (req, res) => {
     return res.status(200).json({
       message: "STK Push sent. Prompt customer to enter M-Pesa PIN.",
       paymentId: payment._id,
+      saleId: sale._id,
       checkoutRequestId: darajaRes.CheckoutRequestID,
       merchantRequestId: darajaRes.MerchantRequestID,
     });
@@ -73,6 +74,7 @@ exports.callbackController = async (req, res) => {
 
   try {
     const stkCallback = req.body?.Body?.stkCallback;
+    console.log("Received M-Pesa callback:", JSON.stringify(stkCallback, null, 2));
     if (!stkCallback) {
       console.warn("Received M-Pesa callback without stkCallback body");
       return;
@@ -98,13 +100,15 @@ exports.callbackController = async (req, res) => {
   }
 };
 
+// POST /api/mpesa/check-status
 exports.checkStkStatusController = async (req, res) => {
   try {
-    const { checkoutRequestId, saleId, orderId } = req.body;
+    const { checkoutRequestId, saleId } = req.body;
+    console.log("checkStkStatusController", { checkoutRequestId, saleId });
 
-    if (!checkoutRequestId && !saleId && !orderId) {
+    if (!checkoutRequestId && !saleId) {
       return res.status(400).json({
-        message: "checkoutRequestId, saleId, or orderId is required",
+        message: "checkoutRequestId or saleId is required",
       });
     }
 
@@ -115,10 +119,6 @@ exports.checkStkStatusController = async (req, res) => {
       payment = await Payment.findOne({ sale: saleId, paymentMethod: "mpesa" }).sort({
         createdAt: -1,
       });
-    } else if (orderId) {
-      payment = await Payment.findOne({ order: orderId, paymentMethod: "mpesa" }).sort({
-        createdAt: -1,
-      });
     }
 
     if (!payment) {
@@ -126,6 +126,7 @@ exports.checkStkStatusController = async (req, res) => {
     }
 
     const activeCheckoutRequestId = payment.checkoutRequestId;
+    console.log("Active checkout request ID:", activeCheckoutRequestId);
 
     // If already settled by callback or interval, return current status immediately
     if (payment.status !== "pending") {

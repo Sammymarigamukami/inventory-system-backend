@@ -51,7 +51,6 @@ async function syncInventoryQuantity(productId, deltaToDeduct, session) {
   productRecord.quantity = nextQty;
   await productRecord.save({ session });
 
-  // Keep Inventory collection in sync if present
   const inv = await Inventory.findOne({ product: productId }).session(session);
   if (inv) {
     inv.quantity = nextQty;
@@ -215,7 +214,8 @@ module.exports.updateSale = async (req, res) => {
       !updatedData.products.quantity ||
       !updatedData.products.price
     ) {
-      await session.endSession();
+      await session.abortTransaction();
+      session.endSession();
       return res.status(400).json({
         success: false,
         message: "Product, quantity, and price are required.",
@@ -240,6 +240,17 @@ module.exports.updateSale = async (req, res) => {
       if (qtyDifference !== 0) {
         try {
           await syncInventoryQuantity(newProductId, qtyDifference, session);
+          await StockTransaction.create(
+            [
+              {
+                product: newProductId,
+                type: qtyDifference > 0 ? "Stock-out" : "Stock-in",
+                quantity: Math.abs(qtyDifference),
+                transactionDate: new Date(),
+              },
+            ],
+            { session }
+          );
         } catch (stockErr) {
           await session.abortTransaction();
           session.endSession();
@@ -250,10 +261,32 @@ module.exports.updateSale = async (req, res) => {
         }
       }
     } else {
-      // Restore old product stock, deduct new product stock
       await syncInventoryQuantity(oldProductId, -oldQty, session);
+      await StockTransaction.create(
+        [
+          {
+            product: oldProductId,
+            type: "Stock-in",
+            quantity: oldQty,
+            transactionDate: new Date(),
+          },
+        ],
+        { session }
+      );
+
       try {
         await syncInventoryQuantity(newProductId, newQty, session);
+        await StockTransaction.create(
+          [
+            {
+              product: newProductId,
+              type: "Stock-out",
+              quantity: newQty,
+              transactionDate: new Date(),
+            },
+          ],
+          { session }
+        );
       } catch (stockErr) {
         await session.abortTransaction();
         session.endSession();
@@ -281,6 +314,9 @@ module.exports.updateSale = async (req, res) => {
       saleId,
       {
         ...updatedData,
+        customerName: updatedData.customerName
+          ? String(updatedData.customerName).trim()
+          : existingSale.customerName,
         products: {
           product: newProductId,
           quantity: newQty,

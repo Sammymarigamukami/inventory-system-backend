@@ -48,6 +48,8 @@ const createOrder = async (req, res) => {
       status,
     });
 
+    console.log("Saving new order:", newOrder);
+
     await newOrder.save();
 
     // Log Activity

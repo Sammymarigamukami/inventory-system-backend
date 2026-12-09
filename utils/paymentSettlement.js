@@ -1,8 +1,5 @@
 const Payment = require("../models/Payment");
 const Sale = require("../models/Salesmodel");
-const Order = require("../models/Ordermodel");
-const Inventory = require("../models/Inventorymodel");
-const StockTransaction = require("../models/StockTranscationmodel");
 const Notification = require("../models/Notificationmodel");
 
 function extractCallbackMetadata(items = []) {
@@ -15,98 +12,121 @@ function extractCallbackMetadata(items = []) {
   return map;
 }
 
-async function settleStkPayment({ checkoutRequestId, resultCode, resultDesc, callbackMetadataItems = [] }) {
-  const payment = await Payment.findOne({ checkoutRequestId });
-  if (!payment) return null;
+async function settleStkPayment({
+  checkoutRequestId,
+  resultCode,
+  resultDesc,
+  callbackMetadataItems = [],
+}) {
+  if (!checkoutRequestId) return null;
 
-  // Idempotency guard: already finalized
-  if (["completed", "failed"].includes(payment.status)) {
-    return payment;
+  const existing = await Payment.findOne({ checkoutRequestId });
+  if (!existing) {
+    console.warn("settleStkPayment: No payment found for", checkoutRequestId);
+    return null;
+  }
+
+  // Already finalized
+  if (["completed", "failed"].includes(existing.status)) {
+    return existing;
   }
 
   const meta = extractCallbackMetadata(callbackMetadataItems);
   const isSuccess = Number(resultCode) === 0;
 
-  if (!isSuccess) {
-    payment.status = "failed";
-    payment.notes = resultDesc || "STK push failed or cancelled";
-    await payment.save();
+  console.log("settleStkPayment:", {
+    checkoutRequestId,
+    resultCode,
+    resultDesc,
+    meta,
+  });
 
-    if (payment.sale) {
-      await Sale.findByIdAndUpdate(payment.sale, { paymentStatus: "pending" });
+  if (!isSuccess) {
+    const failedPayment = await Payment.findOneAndUpdate(
+      { _id: existing._id, status: "pending" },
+      {
+        $set: {
+          status: "failed",
+          notes: resultDesc || "STK push failed or cancelled",
+        },
+      },
+      { new: true }
+    );
+
+    if (!failedPayment) {
+      return Payment.findById(existing._id);
     }
 
-    await Notification.create({
-      name: `M-Pesa payment failed (${payment.amount} ${payment.currency}): ${resultDesc || "Cancelled"}`,
-      type: "payment_failed",
-    });
-
-    return payment;
-  }
-
-  payment.status = "completed";
-  payment.paidAt = new Date();
-  payment.transactionReference = meta.MpesaReceiptNumber || payment.transactionReference;
-  payment.phoneNumber = meta.PhoneNumber ? String(meta.PhoneNumber) : payment.phoneNumber;
-  payment.notes = resultDesc || "Paid via M-Pesa STK Push";
-  await payment.save();
-
-  // 1. Update Sale payment status & fulfill stock if tied to a Sale
-  if (payment.sale) {
-    const completedPayments = await Payment.find({
-      sale: payment.sale,
-      status: "completed",
-    });
-    const paidSum = completedPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-
-    const sale = await Sale.findById(payment.sale);
-    if (sale) {
-      if (paidSum >= Number(sale.totalAmount)) {
-        sale.paymentStatus = "paid";
-        if (sale.status === "pending") {
-          sale.status = "completed";
-        }
-      }
-      await sale.save();
-
-      // Deduct stock if Sale has product line item(s)
-      const items = Array.isArray(sale.products) ? sale.products : sale.products ? [sale.products] : [];
-      for (const line of items) {
-        if (!line.product || !line.quantity) continue;
-
-        const inv = await Inventory.findOne({ product: line.product });
-        if (inv) {
-          inv.quantity = Math.max(0, Number(inv.quantity) - Number(line.quantity));
-          inv.lastUpdated = new Date();
-          await inv.save(); // triggers pre("save") low-stock / out-of-stock status
-        }
-
-        await StockTransaction.create({
-          product: line.product,
-          type: "Stock-out",
-          quantity: Number(line.quantity),
-          transactionDate: new Date(),
+    if (failedPayment.sale) {
+      const sale = await Sale.findById(failedPayment.sale);
+      if (sale && sale.paymentStatus !== "paid") {
+        await Sale.findByIdAndUpdate(sale._id, {
+          $set: {
+            paymentStatus: "pending",
+            ...(sale.status === "completed" ? { status: "pending" } : {}),
+          },
         });
       }
     }
+
+    await Notification.create({
+      name: `M-Pesa payment failed (${failedPayment.amount} ${failedPayment.currency}): ${resultDesc || "Cancelled"}`,
+      type: "payment_failed",
+    });
+
+    return failedPayment;
   }
 
-  // 2. Update Order status if tied to an Order
-  if (payment.order) {
-    const order = await Order.findById(payment.order);
-    if (order && order.status === "pending") {
-      order.status = "processing";
-      await order.save();
+  const completedPayment = await Payment.findOneAndUpdate(
+    { _id: existing._id, status: "pending" },
+    {
+      $set: {
+        status: "completed",
+        paidAt: new Date(),
+        transactionReference:
+          meta.MpesaReceiptNumber || existing.transactionReference,
+        phoneNumber: meta.PhoneNumber
+          ? String(meta.PhoneNumber)
+          : existing.phoneNumber,
+        notes: resultDesc || "Paid via M-Pesa STK Push",
+      },
+    },
+    { new: true }
+  );
+
+  // Another concurrent call already settled this payment
+  if (!completedPayment) {
+    return Payment.findById(existing._id);
+  }
+
+  // Update Sale paymentStatus and status when cumulative completed payments cover totalAmount
+  if (completedPayment.sale) {
+    const completedPayments = await Payment.find({
+      sale: completedPayment.sale,
+      status: "completed",
+    });
+    const paidSum = completedPayments.reduce(
+      (sum, p) => sum + Number(p.amount || 0),
+      0
+    );
+
+    const sale = await Sale.findById(completedPayment.sale);
+    if (sale && paidSum >= Number(sale.totalAmount)) {
+      await Sale.findByIdAndUpdate(sale._id, {
+        $set: {
+          paymentStatus: "paid",
+          ...(sale.status !== "cancelled" ? { status: "completed" } : {}),
+        },
+      });
     }
   }
 
-  // 3. Log Notification
   await Notification.create({
-    name: `Payment received: ${payment.amount} ${payment.currency} (${payment.transactionReference || checkoutRequestId})`,
+    name: `Payment received: ${completedPayment.amount} ${completedPayment.currency} (${completedPayment.transactionReference || checkoutRequestId})`,
     type: "payment_completed",
   });
 
-  return payment;
+  return completedPayment;
 }
 
 module.exports = { settleStkPayment };
